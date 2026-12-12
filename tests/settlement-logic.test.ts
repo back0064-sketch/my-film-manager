@@ -6,6 +6,30 @@ import { buildMonthlyFinanceReport } from '@/lib/projects/finance-report';
 import { addTaskToProject, updateTaskInProject } from '@/lib/projects/task-logic';
 
 describe('按支月結', () => {
+  it('已有個別請款或收款的影片不會再次計入月結', () => {
+    const base = createProjectData('project', '短影音', 'shortVideoEditing');
+    const created = addTaskToProject(base, '影片', 'Scripting', '待收素材', 'income', 1000);
+    const delivered = updateTaskInProject(created, created.tasks[0].id, { status: '已交付', deliveredAt: '2026-12-13' });
+    const income = delivered.tasks[1];
+    for (const billed of [{ invoiceNumber: 'TEST-01' }, { isPaid: true }]) {
+      const project = { ...delivered, tasks: [delivered.tasks[0], { ...income, ...billed }] };
+      expect(closeSettlementMonth(project, '2026-12')).toBe(project);
+    }
+  });
+
+  it('月報以當期批次金額顯示，包含調整且不重複計入影片收入', () => {
+    const base = createProjectData('project', '短影音', 'shortVideoEditing');
+    const created = addTaskToProject(base, '影片', 'Scripting', '待收素材', 'income', 1000);
+    const delivered = updateTaskInProject(created, created.tasks[0].id, { status: '已交付', deliveredAt: '2026-12-13' });
+    const closed = closeSettlementMonth(delivered, '2026-12');
+    const adjusted = updateSettlementBatch(closed, closed.settlementBatches[0].id, { adjustment: 200 });
+    expect(buildMonthlyFinanceReport(adjusted.tasks, '2026-12', adjusted.settlementBatches).outstandingReceivable).toBe(1200);
+    const paid = updateSettlementBatch(adjusted, adjusted.settlementBatches[0].id, { status: 'paid' }, '2026-12-20T03:00:00.000Z');
+    const report = buildMonthlyFinanceReport(paid.tasks, '2026-12', paid.settlementBatches);
+    expect(report.received).toBe(1200);
+    expect(report.completed).toHaveLength(1);
+  });
+
   it('只把已交付且未結算的影片納入指定月份', () => {
     vi.stubGlobal('crypto', { randomUUID: () => 'batch-id' });
     const base = { ...createProjectData('project-id', '長期客戶', 'shortVideoEditing'), defaultUnitPrice: 1200 };

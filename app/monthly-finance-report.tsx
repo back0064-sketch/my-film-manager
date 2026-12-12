@@ -3,14 +3,14 @@
 import { Amount } from './amount-visibility';
 import { useState } from 'react';
 import { buildMonthlyFinanceReport, currentMonth, shiftMonth } from '@/lib/projects/finance-report';
-import { Task } from '@/types/project';
+import { SettlementBatch, Task } from '@/types/project';
 
 
 const date = (value?: string) => value ? value.slice(0, 10) : '—';
 
-export function MonthlyFinanceReport({ tasks }: { tasks: Task[] }) {
+export function MonthlyFinanceReport({ tasks, batches }: { tasks: Task[]; batches: SettlementBatch[] }) {
   const [month, setMonth] = useState(() => currentMonth());
-  const report = buildMonthlyFinanceReport(tasks, month);
+  const report = buildMonthlyFinanceReport(tasks, month, batches);
 
   return <section className="workspace-panel my-5 p-4 sm:p-5" id="monthly-report" aria-label="月份財務報表">
     <header className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">

@@ -2,6 +2,8 @@
 
 import { Amount, AmountInput, AmountToggle } from './amount-visibility';
 import { useEffect, useRef, useState } from 'react';
+import { FinanceEntryDialog } from './finance-entry-dialog';
+import type { FinanceEntry } from '@/lib/projects/task-logic';
 import { MonthlyFinanceReport } from '@/app/monthly-finance-report';
 import { summarizeSettlements } from '@/lib/projects/settlement-logic';
 import { ProjectData, Task, TransactionType } from '@/types/project';
@@ -12,7 +14,7 @@ type Props = {
   updateBudget: (amount: number) => void;
   updateTask: (id: string, updates: Partial<Task>) => void;
   deleteTask: (id: string) => void;
-  addTask: (title: string, moduleId: 'Finance', status: string, type?: TransactionType, amount?: number, linkedIncomeAmount?: number) => void;
+  addFinanceEntry: (type: TransactionType, entry: FinanceEntry) => boolean;
   onBackToTasks: () => void;
   onBack: () => void;
   saving: boolean;
@@ -22,9 +24,10 @@ type Props = {
 
 
 
-export function ProjectFinancePanel({ project, settlementPanel, updateBudget, updateTask, deleteTask, addTask, onBackToTasks, onBack, saving, syncFeedback, conflictFeedback }: Props) {
+export function ProjectFinancePanel({ project, settlementPanel, updateBudget, updateTask, deleteTask, addFinanceEntry, onBackToTasks, onBack, saving, syncFeedback, conflictFeedback }: Props) {
   const [typeFilter, setTypeFilter] = useState<'all' | TransactionType>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'open' | 'paid'>('all');
+  const [newEntry, setNewEntry] = useState<TransactionType | null>(null);
   const [monthFilter, setMonthFilter] = useState('');
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
   const timer = useRef<number | null>(null);
@@ -36,8 +39,9 @@ export function ProjectFinancePanel({ project, settlementPanel, updateBudget, up
   const income = transactions.filter((task) => task.transactionType === 'income');
   const expenses = transactions.filter((task) => task.transactionType !== 'income');
   const isShortVideo = project.projectType === 'shortVideoEditing';
-  const status = project.moduleConfigs.find((config) => config.moduleId === 'Finance')?.customStatuses[0] ?? '待處理';
-  const monthlyGroups = [...income.reduce((groups, task) => {
+  const batchIds = new Set(project.settlementBatches.map((batch) => batch.id));
+  const independentIncome = income.filter((task) => !task.settlementBatchId || !batchIds.has(task.settlementBatchId));
+  const monthlyGroups = [...independentIncome.reduce((groups, task) => {
     const month = (task.transactionDate ?? task.updatedAt).slice(0, 7);
     const group = groups.get(month) ?? { month, count: 0, total: 0, received: 0, pending: 0 };
     group.count += 1; group.total += task.amount;
@@ -51,10 +55,6 @@ export function ProjectFinancePanel({ project, settlementPanel, updateBudget, up
   );
 
   useEffect(() => () => { if (timer.current) window.clearTimeout(timer.current); }, []);
-  const add = (type: TransactionType) => {
-    const title = window.prompt(type === 'income' ? '收入項目名稱' : '支出項目名稱');
-    if (title?.trim()) addTask(title.trim(), 'Finance', status, type);
-  };
   const scheduleDelete = (id: string) => {
     if (!window.confirm('確定刪除此收支項目嗎？6 秒內可復原。')) return;
     if (timer.current) window.clearTimeout(timer.current);
@@ -84,6 +84,15 @@ export function ProjectFinancePanel({ project, settlementPanel, updateBudget, up
     </header>
     <nav aria-label="財務區塊" className="finance-links"><a href="#monthly-settlement">月結與追款</a><a href="#monthly-report">收付月報</a><a href="#transactions">收支明細</a></nav>
     {conflictFeedback}
+    {newEntry && <FinanceEntryDialog heading={newEntry === 'income' ? '新增收入' : '新增支出'}
+      onCancel={() => setNewEntry(null)} onSave={(entry) => {
+        if (!addFinanceEntry(newEntry, entry)) return false;
+        setNewEntry(null);
+        setTypeFilter('all');
+        setStatusFilter('all');
+        setMonthFilter('');
+        return true;
+      }} />}
 
     {project.settlementBatches.length > 0 && <section className="workspace-panel my-5 p-4 sm:p-5"><h2 className="font-bold">專案月結追款</h2><p className="mt-1 text-xs text-work-muted">每個月份獨立請款，不與同一客戶的其他專案合併。</p><div className="mt-4 grid grid-cols-2 gap-2 lg:grid-cols-4">
       <BudgetValue label="待請款" amount={settlementTotals.draft} />
@@ -96,16 +105,16 @@ export function ProjectFinancePanel({ project, settlementPanel, updateBudget, up
         <span>{batch.dueDate || '未設定期限'}</span><strong><Amount value={batch.total} /></strong>
       </a></li>
     ))}</ul>}</section>}
-    <MonthlyFinanceReport tasks={transactions} />
+    <MonthlyFinanceReport tasks={transactions} batches={project.settlementBatches} />
     {settlementPanel}
-    {isShortVideo ? <section className="workspace-panel my-5 p-4 sm:p-5"><h2 className="font-bold">短影音月結（自動彙總）</h2><p className="mt-1 text-xs text-work-muted">由每支影片任務連動的收入項目自動計算。</p><div className="mt-4 overflow-x-auto"><table className="w-full min-w-[600px] text-left text-sm"><thead className="border-b border-work-line text-xs text-work-muted"><tr><th>月份</th><th>交付支數</th><th>月結金額</th><th>待收</th><th>已收</th></tr></thead><tbody>{monthlyGroups.map((group) => <tr key={group.month} className="border-b border-work-line"><td className="py-3">{group.month}</td><td>{group.count} 支</td><td className="font-bold text-work-positive"><Amount value={group.total} /></td><td className="text-work-warning"><Amount value={group.pending} /></td><td><Amount value={group.received} /></td></tr>)}</tbody></table></div></section> : <BudgetPanel project={project} expenses={expenses} updateBudget={updateBudget} />}
-    <section id="transactions" className="workspace-panel my-5 p-4 sm:p-5"><div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="font-bold">收支明細</h2><p className="mt-1 text-xs text-work-muted">完成任務的收入會標示「可收款」。</p></div><TransactionButtons add={add} className="hidden md:flex" /></div>
+    {isShortVideo ? <section className="workspace-panel my-5 p-4 sm:p-5"><h2 className="font-bold">短影音月結（自動彙總）</h2><p className="mt-1 text-xs text-work-muted">彙總尚未納入月結批次的收入項目。</p><div className="mt-4 overflow-x-auto"><table className="w-full min-w-[600px] text-left text-sm"><thead className="border-b border-work-line text-xs text-work-muted"><tr><th>月份</th><th>交付支數</th><th>月結金額</th><th>待收</th><th>已收</th></tr></thead><tbody>{monthlyGroups.map((group) => <tr key={group.month} className="border-b border-work-line"><td className="py-3">{group.month}</td><td>{group.count} 支</td><td className="font-bold text-work-positive"><Amount value={group.total} /></td><td className="text-work-warning"><Amount value={group.pending} /></td><td><Amount value={group.received} /></td></tr>)}</tbody></table></div></section> : <BudgetPanel project={project} expenses={expenses} updateBudget={updateBudget} />}
+    <section id="transactions" className="workspace-panel my-5 p-4 sm:p-5"><div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="font-bold">收支明細</h2><p className="mt-1 text-xs text-work-muted">完成任務的收入會標示「可收款」。</p></div><TransactionButtons add={setNewEntry} className="hidden md:flex" /></div>
       <div className="mt-4 flex flex-wrap gap-2"><select value={typeFilter} onChange={(event) => setTypeFilter(event.target.value as typeof typeFilter)} className="min-w-0 flex-1 rounded border border-work-control bg-work-paper px-2 py-2 text-xs sm:flex-none"><option value="all">全部收支</option><option value="income">收入</option><option value="expense">支出</option></select><select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as typeof statusFilter)} className="min-w-0 flex-1 rounded border border-work-control bg-work-paper px-2 py-2 text-xs sm:flex-none"><option value="all">全部狀態</option><option value="open">待處理</option><option value="paid">已完成</option></select><input type="month" value={monthFilter} onChange={(event) => setMonthFilter(event.target.value)} className="w-full rounded border border-work-control bg-work-paper px-2 py-2 text-xs sm:w-auto" /></div>
       <div className="mt-4 hidden overflow-x-auto md:block"><table className="w-full min-w-[760px] text-left text-sm"><thead className="border-b border-work-line text-xs text-work-muted"><tr><th>類型／項目</th><th>金額</th><th>交易日</th><th>到期日</th><th>憑證／備註</th><th>完成</th><th /></tr></thead><tbody>{visible.map((task) => <TransactionRow key={task.id} task={task} locked={Boolean(task.settlementBatchId && lockedBatches.has(task.settlementBatchId))} updateTask={updateTask} onDelete={() => scheduleDelete(task.id)} />)}</tbody></table></div>
       <div className="mt-4 space-y-3 md:hidden">{visible.map((task) => <TransactionCard key={task.id} task={task} locked={Boolean(task.settlementBatchId && lockedBatches.has(task.settlementBatchId))} updateTask={updateTask} onDelete={() => scheduleDelete(task.id)} />)}</div>
       {visible.length === 0 && <p className="py-10 text-center text-sm text-work-muted">沒有符合條件的收支項目</p>}
     </section>
-  </div><div className="fixed inset-x-0 bottom-0 z-20 border-t border-work-control bg-work-paper p-3 backdrop-blur md:hidden"><TransactionButtons add={add} className="flex" /></div>{pendingDelete && <div className="fixed bottom-20 left-4 right-4 z-30 flex items-center justify-between gap-3 rounded-xl border border-work-control bg-work-surface px-4 py-3 text-sm shadow-xl md:bottom-6 md:left-1/2 md:right-auto md:-translate-x-1/2"><span>項目將在 6 秒後刪除</span><button onClick={() => { if (timer.current) window.clearTimeout(timer.current); setPendingDelete(null); }} className="workspace-button shrink-0 font-bold px-2 py-1">復原</button></div>}</main>;
+  </div><div className="fixed inset-x-0 bottom-0 z-20 border-t border-work-control bg-work-paper p-3 backdrop-blur md:hidden"><TransactionButtons add={setNewEntry} className="flex" /></div>{pendingDelete && <div className="fixed bottom-20 left-4 right-4 z-30 flex items-center justify-between gap-3 rounded-xl border border-work-control bg-work-surface px-4 py-3 text-sm shadow-xl md:bottom-6 md:left-1/2 md:right-auto md:-translate-x-1/2"><span>項目將在 6 秒後刪除</span><button onClick={() => { if (timer.current) window.clearTimeout(timer.current); setPendingDelete(null); }} className="workspace-button shrink-0 font-bold px-2 py-1">復原</button></div>}</main>;
 }
 
 function TransactionButtons({ add, className }: { add: (type: TransactionType) => void; className: string }) { return <div className={`${className} w-full gap-2`}><button onClick={() => add('income')} className="workspace-button workspace-button--primary flex-1 px-3 py-3 text-xs font-bold md:flex-none">＋ 新增收入</button><button onClick={() => add('expense')} className="workspace-button flex-1 px-3 py-3 text-xs font-bold md:flex-none">＋ 新增支出</button></div>; }

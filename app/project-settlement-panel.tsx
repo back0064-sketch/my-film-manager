@@ -2,7 +2,7 @@
 
 import { Amount, AmountInput } from './amount-visibility';
 import { useState } from 'react';
-import { deliveriesMissingDate, settlementCandidates, taipeiDeliveryDate, taskSettlementPrice } from '@/lib/projects/settlement-logic';
+import { billableSettlementCandidates, deliveriesMissingDate, settlementCandidates, taipeiDeliveryDate, taskSettlementPrice } from '@/lib/projects/settlement-logic';
 import { ProjectData, SettlementBatch } from '@/types/project';
 
 type Props = {
@@ -37,11 +37,13 @@ export function ProjectSettlementPanel({ project, updateDefaultUnitPrice, closeM
   const [month, setMonth] = useState(taipeiMonth);
   const [message, setMessage] = useState('');
   const [confirmTaskId, setConfirmTaskId] = useState<string | null>(null);
-  const candidates = settlementCandidates(project, month);
+  const delivered = settlementCandidates(project, month);
   const pendingDates = deliveriesMissingDate(project);
-  const candidateTotal = candidates.reduce((sum, task) => sum + taskSettlementPrice(project, task), 0);
   const batches = [...project.settlementBatches].sort((a, b) => b.month.localeCompare(a.month));
   const currentBatch = batches.find((batch) => batch.month === month);
+  const candidates = currentBatch?.status === 'paid' ? delivered : billableSettlementCandidates(project, month);
+  const excludedCount = delivered.length - candidates.length;
+  const candidateTotal = candidates.reduce((sum, task) => sum + taskSettlementPrice(project, task), 0);
   const zeroPriceCount = candidates.filter((task) => taskSettlementPrice(project, task) === 0).length;
 
   const saveDeliveryDate = (taskId: string, date: string) => {
@@ -69,6 +71,7 @@ export function ProjectSettlementPanel({ project, updateDefaultUnitPrice, closeM
     <header className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between"><div><h2 className="font-bold">按支月結與追款</h2><p className="mt-1 text-xs text-work-muted">長期專案持續保留；每月只封存已交付影片，並獨立追蹤請款。</p></div><label className="text-xs font-bold text-work-muted">專案預設單價<AmountInput min="0" defaultValue={project.defaultUnitPrice} onBlur={(event) => updateDefaultUnitPrice(Math.max(0, Number(event.target.value) || 0))} className="mt-2 block w-full rounded-lg border border-work-control bg-work-paper px-3 py-2 text-base text-work-positive lg:w-40" /></label></header>
 
     <div className="mt-5 rounded-xl border border-work-line bg-work-paper p-4"><div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between"><div><label className="text-xs font-bold text-work-muted">結算月份<input type="month" value={month} onChange={(event) => event.target.value && setMonth(event.target.value)} className="mt-2 block rounded-lg border border-work-control bg-work-paper px-3 py-2 text-sm" /></label><p className="mt-3 text-sm"><strong>{candidates.length} 支</strong>待結案 · 預估 <strong className="text-work-positive"><Amount value={candidateTotal} /></strong></p>{zeroPriceCount > 0 && <p className="mt-1 text-xs text-work-warning">其中 {zeroPriceCount} 支尚未設定價格，結案前請先確認單價。</p>}{currentBatch && <p className="mt-1 text-xs text-work-link">本月已有 {currentBatch.items.length} 支在月結內，目前為「{statusLabel[currentBatch.status]}」。</p>}</div><button onClick={close} disabled={candidates.length === 0 || zeroPriceCount > 0 || Boolean(currentBatch && currentBatch.status !== 'draft')} className="workspace-button workspace-button--primary px-4 py-3 text-sm font-bold disabled:cursor-not-allowed disabled:opacity-40">{currentBatch?.status === 'draft' ? '追加至本月月結' : '完成本月結案'}</button></div>
+      {excludedCount > 0 && <p className="mt-3 text-xs text-work-muted">有 {excludedCount} 支已有個別請款或收款紀錄，未列入本次計價。</p>}
       {message && <p role="status" className="mt-3 text-sm text-work-link">{message}</p>}
       {candidates.length > 0 && <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">{candidates.map((task) => <div key={task.id} className="rounded-lg border border-work-line bg-work-surface px-3 py-2 text-xs">
         <p className="truncate font-semibold">{task.title}</p>

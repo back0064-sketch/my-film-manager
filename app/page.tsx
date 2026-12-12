@@ -4,11 +4,13 @@ import dynamic from 'next/dynamic';
 import { useEffect, useState } from 'react';
 import { ClientDashboard, type DashboardSection } from '@/app/client-dashboard';
 import { SyncConflictPanel } from '@/app/sync-conflict-panel';
-import { AmountInput, AmountToggle, AmountVisibility, useAmountVisibility } from './amount-visibility';
+import { AmountInput, AmountToggle, AmountVisibility } from './amount-visibility';
+import { FinanceEntryDialog } from './finance-entry-dialog';
 import { ProductionTasks } from './production-tasks';
 import { ProjectSummary, ProjectWorkspaceNavigation } from '@/app/project-overview';
 import { useProjectData } from '@/hooks/useProjectData';
 import { projectApi } from '@/lib/client/project-api';
+import { linkedIncomeTitle, taskIncomeStates, type FinanceEntry } from '@/lib/projects/task-logic';
 import { clearLocalProjectCache } from '@/lib/client/project-cache';
 import { ModuleId, PROJECT_TYPES, ProjectData, ProjectDestination, ProjectType } from '@/types/project';
 
@@ -119,19 +121,20 @@ function MfaChallenge({ factorId, onVerified, onSignOut }: { factorId: string; o
 }
 
 function ProjectBoard({ projectId, userId, onBack, destination }: { projectId: string; userId: string; onBack: (confirmedProject?: ProjectData) => void; destination?: ProjectDestination }) {
-  const { project, loading, syncStatus, syncError, syncConflict, lastSyncedAt, lastSavedProject, retrySync, resolveConflict, renameProject, updateBudget, updateDefaultUnitPrice, closeMonth, setDeliveryDate, recordCoveredDelivery, updateSettlementBatch, reopenSettlementBatch, withdrawInvoice, updateProjectTemplate, addTask, deleteTask, updateTask, updatePlannedCloseDate, setTaskWaiting } = useProjectData(projectId, userId);
+  const { project, loading, syncStatus, syncError, syncConflict, lastSyncedAt, lastSavedProject, retrySync, resolveConflict, renameProject, updateBudget, updateDefaultUnitPrice, closeMonth, setDeliveryDate, recordCoveredDelivery, updateSettlementBatch, reopenSettlementBatch, withdrawInvoice, updateProjectTemplate, addTask, addFinanceEntry, deleteTask, updateTask, updatePlannedCloseDate, setTaskWaiting } = useProjectData(projectId, userId);
   const [activeModule, setActiveModule] = useState<ModuleId>(destination?.moduleId ?? 'Scripting');
-  const { visible: amountsVisible } = useAmountVisibility();
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(destination?.taskId ?? null);
   const [compact, setCompact] = useState(false);
+  const [taskToCreate, setTaskToCreate] = useState<{ title: string; status: string; onCreated: () => void } | null>(null);
+  const [incomeTaskId, setIncomeTaskId] = useState<string | null>(null);
   useEffect(() => {
-    if (!selectedTaskId) return;
+    if (!selectedTaskId || incomeTaskId) return;
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setSelectedTaskId(null);
     };
     window.addEventListener('keydown', closeOnEscape);
     return () => window.removeEventListener('keydown', closeOnEscape);
-  }, [selectedTaskId]);
+  }, [selectedTaskId, incomeTaskId]);
   if (loading || !project) return <main className="project-board min-h-screen p-4 md:p-8"><header className="workspace-header"><button onClick={() => onBack()} className="workspace-button px-3 py-2">← 返回大廳</button><h1 className="workspace-heading">專案工作區</h1></header><section className="loading-paper" role="status">專案載入中…</section></main>;
 
   const leaveProject = () => onBack(syncStatus === 'synced' ? lastSavedProject : undefined);
@@ -141,7 +144,7 @@ function ProjectBoard({ projectId, userId, onBack, destination }: { projectId: s
   const syncFeedback = <div className="mt-1 flex items-center gap-2 text-xs"><span className={syncColor}>{syncLabel}{syncStatus === 'synced' && lastSyncedLabel ? ` · ${lastSyncedLabel}` : ''}</span>{syncStatus === 'error' && <button onClick={() => void retrySync()} className="workspace-button px-2 py-1">重新同步</button>}</div>;
   const conflictFeedback = syncStatus === 'conflict' && syncConflict && <SyncConflictPanel conflict={syncConflict} message={syncError} onResolve={(choice) => void resolveConflict(choice)} />;
   if (activeModule === 'Finance') return <ProjectFinancePanel
-    project={project} updateBudget={updateBudget} deleteTask={deleteTask} updateTask={updateTask} addTask={addTask}
+    project={project} updateBudget={updateBudget} deleteTask={deleteTask} updateTask={updateTask} addFinanceEntry={addFinanceEntry}
     onBackToTasks={() => setActiveModule('Scripting')} onBack={leaveProject}
     syncFeedback={syncFeedback} conflictFeedback={conflictFeedback} saving={syncStatus === 'syncing'}
     settlementPanel={<ProjectSettlementPanel project={project} updateDefaultUnitPrice={updateDefaultUnitPrice} closeMonth={closeMonth}
@@ -157,17 +160,20 @@ function ProjectBoard({ projectId, userId, onBack, destination }: { projectId: s
   const statuses = project.moduleConfigs.find((config) => config.moduleId === activeModule)?.customStatuses ?? [];
   const selectedTask = productionTasks.find((task) => task.id === selectedTaskId) ?? null;
   const waiting = new Set(project.waitingForClientTaskIds);
-  const createTask = (status: string, title: string) => {
-    if (!title) return;
-    if (project.projectType === 'shortVideoEditing') {
-      const input = amountsVisible ? window.prompt(`此短影音要建立收入項目嗎？\n輸入單支收入金額（專案預設 ${project.defaultUnitPrice || 1000}）；清空或取消則只建立任務。`, String(project.defaultUnitPrice || 1000)) : (window.confirm('以專案預設單價建立收入項目？取消可只建立任務。') ? String(project.defaultUnitPrice || 1000) : null);
-      const amount = input?.trim() ? Number(input) : undefined;
-      addTask(title, activeModule, status, amount !== undefined && Number.isFinite(amount) && amount >= 0 ? 'income' : undefined, amount !== undefined && Number.isFinite(amount) && amount >= 0 ? amount : undefined);
-    } else if (project.projectType === 'programPlanning') {
-      const input = window.prompt('此節目企劃任務要連動建立收入嗎？\n輸入收入金額；清空或取消則只建立任務與連動成本。', '');
-      const amount = input?.trim() ? Number(input) : undefined;
-      addTask(title, activeModule, status, undefined, undefined, amount !== undefined && Number.isFinite(amount) && amount >= 0 ? amount : undefined);
-    } else addTask(title, activeModule, status);
+  const incomeStates = taskIncomeStates(project);
+  const incomeTask = productionTasks.find((task) => task.id === incomeTaskId);
+  const createTask = (status: string, title: string, onCreated: () => void) => {
+    if (project.projectType === 'shortVideoEditing' || project.projectType === 'programPlanning') {
+      setTaskToCreate({ title, status, onCreated });
+    } else if (addTask(title, activeModule, status)) {
+      onCreated();
+    }
+  };
+  const finishNewTask = (income?: FinanceEntry) => {
+    if (!taskToCreate || !addTask(taskToCreate.title, activeModule, taskToCreate.status, income)) return false;
+    taskToCreate.onCreated();
+    setTaskToCreate(null);
+    return true;
   };
   const confirmDeleteTask = (taskTitle: string, taskId: string) => {
     if (window.confirm(`確定要刪除任務「${taskTitle}」嗎？若有連動財務任務也會一併刪除。`)) {
@@ -200,10 +206,30 @@ function ProjectBoard({ projectId, userId, onBack, destination }: { projectId: s
       nextDue={activeTasks.flatMap((task) => task.dueDate ? [task.dueDate] : []).sort()[0]} />
     <ProjectWorkspaceNavigation activeModule={activeModule} onChange={setActiveModule} />
     <ProductionTasks key={activeModule} compact={compact} statuses={statuses} tasks={productionTasks.filter((task) => task.moduleId === activeModule)}
-      waiting={waiting} onOpen={setSelectedTaskId} onMove={(id, status) => updateTask(id, { status })} onAdd={createTask} />
-    {selectedTask && <aside key={selectedTask.id} className="fixed inset-y-0 right-0 z-20 w-full max-w-md overflow-y-auto border-l border-work-control bg-work-surface p-6 shadow-2xl"><div className="mb-6 flex items-start justify-between gap-4"><div><p className="text-xs text-work-link">任務詳情</p><h2 className="mt-1 text-xl font-black">{selectedTask.title}</h2></div><button onClick={() => setSelectedTaskId(null)} aria-label="關閉任務詳情" className="workspace-button p-2 px-2 py-1">×</button></div><div className="space-y-5"><label className="block text-sm font-semibold">任務名稱<input defaultValue={selectedTask.title} onBlur={(event) => { const title = event.target.value.trim(); if (title && title !== selectedTask.title) updateTask(selectedTask.id, { title }); }} className="mt-2 w-full rounded-lg border border-work-control bg-work-paper px-3 py-2 text-sm font-normal" /></label><label className="block text-sm font-semibold">詳細敘述<textarea defaultValue={selectedTask.description ?? ''} onBlur={(event) => updateTask(selectedTask.id, { description: event.target.value.trim() || undefined })} rows={5} placeholder="記錄拍攝需求、交付規格或工作備註…" className="mt-2 w-full resize-y rounded-lg border border-work-control bg-work-paper px-3 py-2 text-sm font-normal" /></label><label className="block text-sm font-semibold">負責人<input defaultValue={selectedTask.assignee ?? ''} onBlur={(event) => updateTask(selectedTask.id, { assignee: event.target.value.trim() || undefined })} placeholder="例如：導演、剪輯師" className="mt-2 w-full rounded-lg border border-work-control bg-work-paper px-3 py-2 text-sm font-normal" /></label><label className="block text-sm font-semibold">截止日期<input type="date" defaultValue={selectedTask.dueDate ?? ''} onChange={(event) => updateTask(selectedTask.id, { dueDate: event.target.value || undefined })} className="mt-2 w-full rounded-lg border border-work-control bg-work-paper px-3 py-2 text-sm font-normal" /></label><label className="flex items-center gap-2 text-sm font-semibold">
+      waiting={waiting} incomeStates={incomeStates} onOpen={setSelectedTaskId} onMove={(id, status) => updateTask(id, { status })} onAdd={createTask} />
+    {selectedTask && <aside key={selectedTask.id} className="fixed inset-y-0 right-0 z-20 w-full max-w-md overflow-y-auto border-l border-work-control bg-work-surface p-6 shadow-2xl"><div className="mb-6 flex items-start justify-between gap-4"><div><p className="text-xs text-work-link">任務詳情</p><h2 className="mt-1 text-xl font-black">{selectedTask.title}</h2></div><button onClick={() => setSelectedTaskId(null)} aria-label="關閉任務詳情" className="workspace-button p-2 px-2 py-1">×</button></div><div className="space-y-5">
+      <section aria-label="連動收入" className="rounded-xl border border-work-line bg-work-paper p-3 text-sm">
+        {incomeStates.get(selectedTask.id) === 'batched' ? <p>收入已納入月結。</p>
+          : incomeStates.get(selectedTask.id) === 'linked' ? <p>已建立連動收入。</p>
+          : <button type="button" onClick={() => setIncomeTaskId(selectedTask.id)} className="workspace-button workspace-button--primary min-h-11 px-3 font-semibold">建立連動收入</button>}
+      </section>
+      <label className="block text-sm font-semibold">任務名稱<input defaultValue={selectedTask.title} onBlur={(event) => { const title = event.target.value.trim(); if (title && title !== selectedTask.title) updateTask(selectedTask.id, { title }); }} className="mt-2 w-full rounded-lg border border-work-control bg-work-paper px-3 py-2 text-sm font-normal" /></label><label className="block text-sm font-semibold">詳細敘述<textarea defaultValue={selectedTask.description ?? ''} onBlur={(event) => updateTask(selectedTask.id, { description: event.target.value.trim() || undefined })} rows={5} placeholder="記錄拍攝需求、交付規格或工作備註…" className="mt-2 w-full resize-y rounded-lg border border-work-control bg-work-paper px-3 py-2 text-sm font-normal" /></label><label className="block text-sm font-semibold">負責人<input defaultValue={selectedTask.assignee ?? ''} onBlur={(event) => updateTask(selectedTask.id, { assignee: event.target.value.trim() || undefined })} placeholder="例如：導演、剪輯師" className="mt-2 w-full rounded-lg border border-work-control bg-work-paper px-3 py-2 text-sm font-normal" /></label><label className="block text-sm font-semibold">截止日期<input type="date" defaultValue={selectedTask.dueDate ?? ''} onChange={(event) => updateTask(selectedTask.id, { dueDate: event.target.value || undefined })} className="mt-2 w-full rounded-lg border border-work-control bg-work-paper px-3 py-2 text-sm font-normal" /></label><label className="flex items-center gap-2 text-sm font-semibold">
       <input type="checkbox" checked={waiting.has(selectedTask.id)} onChange={(event) => setTaskWaiting(selectedTask.id, event.target.checked)} className="size-4 accent-work-primary" />
       等客戶回覆
     </label><label className="block text-sm font-semibold">單支計價<AmountInput min="0" defaultValue={selectedTask.unitPrice ?? project.defaultUnitPrice} onBlur={(event) => updateTask(selectedTask.id, { unitPrice: Math.max(0, Number(event.target.value) || 0) })} className="mt-2 w-full rounded-lg border border-work-control bg-work-paper px-3 py-2 text-sm font-normal text-work-positive" /><span className="mt-1 block text-xs font-normal text-work-muted">留用專案預設價格，或在這支影片個別調整。</span></label>{selectedTask.deliveredAt && <p className="rounded-lg bg-work-paper px-3 py-2 text-xs text-work-muted">交付日：{selectedTask.deliveredAt.slice(0, 10)}</p>}<label className="block text-sm font-semibold">任務狀態<select value={selectedTask.status} onChange={(event) => updateTask(selectedTask.id, { status: event.target.value })} className="mt-2 w-full rounded-lg border border-work-control bg-work-paper px-3 py-2 text-sm font-normal">{statuses.map((status) => <option key={status} value={status}>{status}</option>)}</select></label><button onClick={() => confirmDeleteTask(selectedTask.title, selectedTask.id)} className="workspace-button workspace-button--danger px-3 py-2 text-sm">刪除任務</button></div></aside>}
+    {taskToCreate && <FinanceEntryDialog heading="新增任務與收入"
+      initialTitle={linkedIncomeTitle(project, taskToCreate.title)}
+      initialAmount={project.defaultUnitPrice || undefined}
+      onTaskOnly={() => { finishNewTask(); }} onCancel={() => setTaskToCreate(null)} onSave={finishNewTask} />}
+    {incomeTask && <FinanceEntryDialog heading="建立連動收入"
+      initialTitle={linkedIncomeTitle(project, incomeTask.title)}
+      initialAmount={incomeTask.unitPrice ?? (project.defaultUnitPrice || undefined)}
+      onCancel={() => setIncomeTaskId(null)}
+      onSave={(entry) => {
+        if (!addFinanceEntry('income', entry, incomeTask.id)) return false;
+        setIncomeTaskId(null);
+        return true;
+      }} />}
+
   </div></main>;
 }

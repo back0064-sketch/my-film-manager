@@ -5,21 +5,12 @@ import {
   Task,
 } from "@/types/project";
 import { taipeiToday } from "@/lib/projects/work-command";
-import { updateTaskInProject } from "@/lib/projects/task-logic";
+import { findLinkedIncome, settlementTaskIds, updateTaskInProject } from "@/lib/projects/task-logic";
 
 function finalStatus(project: ProjectData, task: Task) {
   return project.moduleConfigs
     .find((config) => config.moduleId === task.moduleId)
     ?.customStatuses.at(-1);
-}
-
-function linkedIncome(project: ProjectData, task: Task) {
-  return project.tasks.find(
-    (item) =>
-      item.moduleId === "Finance" &&
-      item.transactionType === "income" &&
-      (item.linkedTaskId === task.id || item.id === task.linkedTaskId),
-  );
 }
 
 export function taipeiDeliveryDate(value?: string) {
@@ -34,11 +25,13 @@ export function taipeiDeliveryDate(value?: string) {
 }
 
 function unsettledDeliveries(project: ProjectData) {
+  const batched = settlementTaskIds(project);
   return project.tasks.filter(
     (task) =>
       task.moduleId !== "Finance" &&
       !task.archivedAt &&
       !task.settlementBatchId &&
+      !batched.has(task.id) &&
       task.status === finalStatus(project, task),
   );
 }
@@ -48,6 +41,16 @@ export function settlementCandidates(project: ProjectData, month: string) {
   return unsettledDeliveries(project).filter((task): task is Task & { deliveredAt: string } =>
     taipeiDeliveryDate(task.deliveredAt).slice(0, 7) === month,
   );
+}
+
+export function billableSettlementCandidates(project: ProjectData, month: string) {
+  const candidates = settlementCandidates(project, month);
+  const billed = project.tasks.filter((item) => item.moduleId === 'Finance' && item.transactionType === 'income'
+    && (item.isPaid || item.invoiceNumber?.trim() || item.status === '已請款' || item.settlementBatchId));
+  const billedTaskIds = new Set(billed.map((item) => item.linkedTaskId));
+  const billedIncomeIds = new Set(billed.map((item) => item.id));
+  return candidates.filter((task) => !billedTaskIds.has(task.id)
+    && (!task.linkedTaskId || !billedIncomeIds.has(task.linkedTaskId)));
 }
 
 export function deliveriesMissingDate(project: ProjectData) {
@@ -68,7 +71,7 @@ export function recordDeliveryCoveredByPayment(project: ProjectData, batchId: st
   if (!task) return project;
   const alreadyRecorded = project.settlementBatches.some((item) => item.items.some((entry) => entry.taskId === taskId)
     || item.includedDeliveries?.some((entry) => entry.taskId === taskId));
-  const income = linkedIncome(project, task);
+  const income = findLinkedIncome(project, task);
   if (alreadyRecorded || income?.settlementBatchId) return project;
 
   const delivery = { taskId: task.id, title: task.title, deliveredAt: task.deliveredAt };
@@ -94,7 +97,7 @@ export function taskSettlementPrice(project: ProjectData, task: Task) {
   return Math.max(
     0,
     task.unitPrice ??
-      linkedIncome(project, task)?.amount ??
+      findLinkedIncome(project, task)?.amount ??
       project.defaultUnitPrice,
   );
 }
@@ -104,7 +107,7 @@ export function closeSettlementMonth(
   month: string,
   now = new Date().toISOString(),
 ): ProjectData {
-  const candidates = settlementCandidates(project, month);
+  const candidates = billableSettlementCandidates(project, month);
   if (candidates.length === 0) return project;
 
   const current = project.settlementBatches.find(

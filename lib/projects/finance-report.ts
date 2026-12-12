@@ -1,4 +1,4 @@
-import { Task } from '@/types/project';
+import { SettlementBatch, Task } from '@/types/project';
 
 export type MonthlyFinanceReport = {
   month: string;
@@ -24,8 +24,24 @@ export function shiftMonth(month: string, offset: number) {
   return currentMonth(shifted);
 }
 
-export function buildMonthlyFinanceReport(tasks: Task[], month: string): MonthlyFinanceReport {
-  const transactions = tasks.filter((task) => task.moduleId === 'Finance');
+export function buildMonthlyFinanceReport(tasks: Task[], month: string, batches: SettlementBatch[] = []): MonthlyFinanceReport {
+  const batchIds = new Set(batches.map((batch) => batch.id));
+  const independent = tasks.filter((task) => task.moduleId === 'Finance'
+    && (task.transactionType !== 'income' || !task.settlementBatchId || !batchIds.has(task.settlementBatchId)));
+  const batchIncome: Task[] = batches.map((batch) => ({
+    id: `batch:${batch.id}`,
+    moduleId: 'Finance',
+    title: `${batch.month} 月結`,
+    status: batch.status,
+    transactionType: 'income',
+    amount: batch.total,
+    isPaid: batch.status === 'paid',
+    transactionDate: `${batch.month}-01`,
+    dueDate: batch.dueDate,
+    paidAt: batch.paidAt,
+    updatedAt: batch.createdAt,
+  }));
+  const transactions = [...independent, ...batchIncome];
   const completed = transactions.filter((task) => task.isPaid && task.paidAt?.slice(0, 7) === month);
   const undatedCompleted = transactions.filter((task) => task.isPaid && !task.paidAt);
   const outstanding = transactions.filter((task) => !task.isPaid && taskMonth(task) <= month);

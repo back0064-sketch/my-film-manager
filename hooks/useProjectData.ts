@@ -3,7 +3,7 @@ import { ApiClientError, projectApi } from '@/lib/client/project-api';
 import { projectCacheKey } from '@/lib/client/project-cache';
 import { cleanProjectData, createProjectData, switchProjectTemplate } from '@/lib/project-data';
 import { closeSettlementMonth, correctUnsettledDeliveryDate, recordDeliveryCoveredByPayment, reopenSettlementBatch as reopenSettlementBatchInProject, updateSettlementBatch as updateSettlementBatchInProject, withdrawSettlementInvoice } from '@/lib/projects/settlement-logic';
-import { addTaskToProject, deleteTaskFromProject, updateTaskInProject } from '@/lib/projects/task-logic';
+import { addFinanceEntryToProject, addTaskToProject, addTaskWithIncomeToProject, type FinanceEntry, deleteTaskFromProject, updateTaskInProject } from '@/lib/projects/task-logic';
 import { cleanPlannedCloseDate } from '@/lib/projects/work-command';
 import { ModuleId, MonthlySettlement, ProjectData, ProjectType, SettlementBatch, Task, TransactionType } from '@/types/project';
 
@@ -132,13 +132,14 @@ export function useProjectData(projectId: string, userId: string) {
 
   const updateProject = (updater: (current: ProjectData) => ProjectData) => {
     const current = projectRef.current;
-    if (!current) return;
+    if (!current) return false;
     const next = updater(current);
-    if (next === current || JSON.stringify(next) === JSON.stringify(current)) return;
+    if (next === current || JSON.stringify(next) === JSON.stringify(current)) return false;
     projectRef.current = next;
     localChangeVersion.current += 1;
     setSyncStatus('syncing');
     setProject(next);
+    return true;
   };
 
   const retrySync = async () => {
@@ -241,8 +242,14 @@ export function useProjectData(projectId: string, userId: string) {
     updateProject((current) => switchProjectTemplate(current, projectType));
   };
 
-  const addTask = (title: string, moduleId: ModuleId, status: string, transactionType?: TransactionType, transactionAmount?: number, linkedIncomeAmount?: number) => {
-    updateProject((current) => addTaskToProject(current, title, moduleId, status, transactionType, transactionAmount, linkedIncomeAmount));
+  const addTask = (title: string, moduleId: ModuleId, status: string, income?: FinanceEntry) => {
+    return updateProject((current) => income
+      ? addTaskWithIncomeToProject(current, title, moduleId, status, income)
+      : addTaskToProject(current, title, moduleId, status));
+  };
+
+  const addFinanceEntry = (type: TransactionType, entry: FinanceEntry, taskId?: string) => {
+    return updateProject((current) => addFinanceEntryToProject(current, type, entry, taskId));
   };
 
   const deleteTask = (taskId: string) => {
@@ -266,5 +273,5 @@ export function useProjectData(projectId: string, userId: string) {
     });
   };
 
-  return { project, loading, syncStatus, syncError, syncConflict, lastSyncedAt, lastSavedProject, retrySync, resolveConflict, renameProject, updateBudget, updateDefaultUnitPrice, closeMonth, setDeliveryDate, recordCoveredDelivery, updateSettlementBatch, reopenSettlementBatch, withdrawInvoice, addMonthlySettlement, updateMonthlySettlement, deleteMonthlySettlement, updateProjectTemplate, addTask, deleteTask, updateTask, updatePlannedCloseDate, setTaskWaiting };
+  return { project, loading, syncStatus, syncError, syncConflict, lastSyncedAt, lastSavedProject, retrySync, resolveConflict, renameProject, updateBudget, updateDefaultUnitPrice, closeMonth, setDeliveryDate, recordCoveredDelivery, updateSettlementBatch, reopenSettlementBatch, withdrawInvoice, addMonthlySettlement, updateMonthlySettlement, deleteMonthlySettlement, updateProjectTemplate, addTask, addFinanceEntry, deleteTask, updateTask, updatePlannedCloseDate, setTaskWaiting };
 }

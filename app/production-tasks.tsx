@@ -9,9 +9,10 @@ type Props = {
   statuses: string[];
   tasks: Task[];
   waiting: Set<string>;
+  incomeStates: ReadonlyMap<string, 'missing' | 'linked' | 'batched'>;
   onOpen: (id: string) => void;
   onMove: (id: string, status: string) => void;
-  onAdd: (status: string, title: string) => void;
+  onAdd: (status: string, title: string, onCreated: () => void) => void;
 };
 
 function stageTone(status: string, statuses: string[]) {
@@ -20,7 +21,7 @@ function stageTone(status: string, statuses: string[]) {
   return status === statuses[0] ? 'stage-idle' : 'stage-active';
 }
 
-export function ProductionTasks({ compact, statuses, tasks, waiting, onOpen, onMove, onAdd }: Props) {
+export function ProductionTasks({ compact, statuses, tasks, waiting, incomeStates, onOpen, onMove, onAdd }: Props) {
   const [view, setView] = useState<'list' | 'board'>('list');
   const [expanded, setExpanded] = useState(false);
   const [adding, setAdding] = useState<string | null>(null);
@@ -34,15 +35,15 @@ export function ProductionTasks({ compact, statuses, tasks, waiting, onOpen, onM
   const addForm = adding !== null && <form className="task-compose" onSubmit={(event) => {
     event.preventDefault();
     if (!title.trim()) return;
-    onAdd(adding, title.trim());
-    setAdding(null);
+    onAdd(adding, title.trim(), () => setAdding(null));
   }}>
-    <input autoFocus required aria-label="新任務名稱" placeholder="任務名稱" value={title} onChange={(event) => setTitle(event.target.value)} />
+    <input autoFocus required maxLength={200} aria-label="新任務名稱" placeholder="任務名稱" value={title} onChange={(event) => setTitle(event.target.value)} />
     <select aria-label="新增至階段" value={adding} onChange={(event) => setAdding(event.target.value)}>{statuses.map((s) => <option key={s}>{s}</option>)}</select>
     <button className="workspace-button workspace-button--primary px-3">新增</button>
     <button type="button" className="workspace-button px-3" onClick={() => setAdding(null)}>取消</button>
   </form>;
   function taskRow(task: Task) {
+    const income = incomeStates.get(task.id);
     const overdue = Boolean(task.dueDate && task.dueDate < today && task.status !== final);
     return <article key={task.id} className="production-row" draggable={view === 'board'} onDragStart={(event) => {
       event.dataTransfer.setData('text/plain', task.id);
@@ -50,6 +51,8 @@ export function ProductionTasks({ compact, statuses, tasks, waiting, onOpen, onM
     }} onDragEnd={() => setDragging(null)}>
       <div className="min-w-0">
         <button className="task-name" onClick={() => onOpen(task.id)}>{task.title}</button>
+        {income === 'missing' && <p className="task-note text-work-muted">未建連動收入</p>}
+        {income === 'batched' && <p className="task-note text-work-muted">已納入月結</p>}
         {(waiting.has(task.id) || task.assignee) && <p className="task-note">{[waiting.has(task.id) && '等客戶回覆', task.assignee].filter(Boolean).join(' · ')}</p>}
       </div>
       <select className={`task-stage ${stageTone(task.status, statuses)}`} aria-label={`${task.title}的任務狀態`} value={task.status} onChange={(event) => onMove(task.id, event.target.value)}>

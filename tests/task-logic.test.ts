@@ -1,8 +1,33 @@
 import { describe, expect, it } from 'vitest';
 import { createProjectData } from '@/lib/project-data';
-import { addTaskToProject, deleteTaskFromProject, updateTaskInProject } from '@/lib/projects/task-logic';
+import { addFinanceEntryToProject, addTaskToProject, taskIncomeStates, deleteTaskFromProject, updateTaskInProject } from '@/lib/projects/task-logic';
 
 describe('任務邏輯', () => {
+  it('既有製作任務補收入保留支出關聯，重送與舊單向關聯不會新增第二筆', () => {
+    const base = createProjectData('project', '節目', 'programPlanning');
+    const created = addTaskToProject(base, '腳本', 'Scripting', '田調中');
+    const task = created.tasks[0];
+    const entry = { title: '腳本收入', amount: 1500, transactionDate: '2026-12-13' };
+    const linked = addFinanceEntryToProject(created, 'income', entry, task.id);
+    expect(linked.tasks[0].linkedTaskId).toBe(created.tasks[1].id);
+    expect(linked.tasks[2]).toMatchObject({ linkedTaskId: task.id, amount: 1500 });
+    expect(addFinanceEntryToProject(linked, 'income', entry, task.id)).toBe(linked);
+    const old = { ...linked, tasks: [{ ...task, linkedTaskId: linked.tasks[2].id }, linked.tasks[1], { ...linked.tasks[2], linkedTaskId: undefined }] };
+    expect(addFinanceEntryToProject(old, 'income', entry, task.id)).toBe(old);
+  });
+
+  it('依月結明細辨認既有批次，包含尚未寫回任務的零元補登', () => {
+    const base = createProjectData('project', '短影音', 'shortVideoEditing');
+    const project = addTaskToProject(base, '樣片', 'Scripting', '已交付');
+    const taskId = project.tasks[0].id;
+    const tracked = { ...project, settlementBatches: [{
+      id: 'batch', month: '2026-12', items: [], includedDeliveries: [{ taskId, title: '樣片', deliveredAt: '2026-12-13' }],
+      subtotal: 0, adjustment: 0, total: 0, status: 'paid' as const, createdAt: '2026-12-13',
+    }] };
+    expect(taskIncomeStates(tracked).get(taskId)).toBe('batched');
+    expect(addFinanceEntryToProject(tracked, 'income', { title: '樣片收入', amount: 1000, transactionDate: '2026-12-13' }, taskId)).toBe(tracked);
+  });
+
   it('財務任務移至已入帳時會標示為已支付', () => {
     const project = createProjectData('project-id');
     const financeStatus = project.moduleConfigs.find((config) => config.moduleId === 'Finance')!.customStatuses;
