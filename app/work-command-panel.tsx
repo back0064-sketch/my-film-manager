@@ -60,27 +60,32 @@ function receivableClass(urgency: ReturnType<typeof receivableUrgency>) {
       : 'workspace-neutral';
 }
 
-export function WorkCommandPanel({ projects, totalReceivable, totalPayable, showAmounts, onToggleAmounts, onOpenProject, financeOnly }: {
+export function WorkCommandPanel({ projects, showAmounts, onToggleAmounts, onOpenProject, financeOnly, cloudStatus, onRetry }: {
   projects: ProjectListItem[];
-  totalReceivable: number;
-  totalPayable: number;
   showAmounts: boolean;
   onToggleAmounts: () => void;
   onOpenProject: OpenProject;
   financeOnly: boolean;
+  cloudStatus: 'checking' | 'current' | 'unavailable';
+  onRetry: () => void;
 }) {
   const [moreFilters, setMoreFilters] = useState(false);
   const [taskFilter, setTaskFilter] = useState<TaskFilter>('all');
   const [receivableFilter, setReceivableFilter] = useState<ReceivableFilter>('all');
+  const verified = cloudStatus === 'current';
   const today = taipeiToday();
-  const { allTasks, allReceivables, closing, counts } = useMemo(() => {
+  const { allTasks, allReceivables, closing, counts, totalReceivable, totalPayable } = useMemo(() => {
     const active = projects.filter((project) => !project.archivedAt);
     const allTasks = sortWorkCommandItems(active.flatMap((project) => project.workCommandItems ?? []));
     const allReceivables = sortReceivableItems(projects.flatMap((project) => project.receivableItems ?? []));
     const closing = active.filter((project) => isClosingSoon(project.plannedCloseDate, today))
       .sort((a, b) => (a.plannedCloseDate ?? '').localeCompare(b.plannedCloseDate ?? ''));
     const counts = summarizeCommandItems([], [], today).commandCounts;
+    let totalReceivable = 0;
+    let totalPayable = 0;
     for (const project of projects) {
+      totalReceivable += project.outstandingReceivable;
+      totalPayable += project.outstandingPayable;
       const saved = project.commandCounts;
       const current = saved?.day === today ? saved : summarizeCommandItems(
         project.workCommandItems ?? [], project.receivableItems ?? [], today,
@@ -99,7 +104,7 @@ export function WorkCommandPanel({ projects, totalReceivable, totalPayable, show
       counts.receivables.overdue += current.receivables.overdue;
       counts.receivables.dueSoon += current.receivables.dueSoon;
     }
-    return { allTasks, allReceivables, closing, counts };
+    return { allTasks, allReceivables, closing, counts, totalReceivable, totalPayable };
   }, [projects, today]);
 
   const visibleTasks = allTasks.filter((task) => {
@@ -117,7 +122,7 @@ export function WorkCommandPanel({ projects, totalReceivable, totalPayable, show
 
   return (
     <section aria-label={financeOnly ? '追款工作區' : '每日工作指揮'}>
-      {hasOlderSummary && <p className="mb-4 text-xs text-work-muted">摘要已跨日，期限數字依目前可讀項目計算。重新整理可更新完整清單。</p>}
+      {!financeOnly && hasOlderSummary && <p className="mb-4 text-xs text-work-muted">摘要已跨日，期限數字依目前可讀項目計算。重新整理可更新完整清單。</p>}
       <div className={financeOnly ? '' : 'grid items-start gap-5 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]'}>
         {!financeOnly && <section className="workspace-panel min-w-0 px-3 py-4 sm:p-6" aria-label="今日工作清單">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
@@ -158,41 +163,49 @@ export function WorkCommandPanel({ projects, totalReceivable, totalPayable, show
           {taskCount > visibleCount && <p className="mt-3 text-center text-xs text-work-muted">顯示 {visibleCount}／{taskCount} 項，依期限排序。</p>}
         </section>}
         <section className="workspace-panel min-w-0 px-3 py-4 sm:p-6" aria-label="跨專案追款">
-          <div className="flex flex-wrap items-start justify-between gap-3" role="region" aria-label="財務隱私控制">
-            <div>
-              <h2 className="text-lg font-semibold sm:text-xl">跨專案追款</h2>
-              {showAmounts ? (
-                <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-sm">
-                  <span className="workspace-positive font-semibold tabular-nums">待收 {money(totalReceivable)}</span>
-                  <span className="text-work-muted">待付 {money(totalPayable)}</span>
-                </div>
-              ) : <p className="mt-1 text-xs text-work-muted">財務金額已隱藏</p>}
+          <h2 className="text-lg font-semibold sm:text-xl">跨專案追款</h2>
+          {!verified ? (
+            <div className="mt-3 rounded-lg p-3 text-sm workspace-warning">
+              <p role="status">{cloudStatus === 'checking' ? '正在核對雲端款項…' : '暫時無法確認雲端款項。'}</p>
+              {cloudStatus === 'unavailable' &&
+                <button type="button" onClick={onRetry} className="workspace-button mt-2 min-h-11 px-3">重新核對</button>}
             </div>
-            <button type="button" aria-pressed={showAmounts} onClick={onToggleAmounts} className="workspace-button px-3 py-2 text-xs font-semibold">
-              {showAmounts ? '隱藏金額' : '顯示金額'}
-            </button>
-          </div>
-          <div className="mt-3 flex flex-wrap gap-2 text-xs">
-            <span className="rounded-md workspace-danger px-2 py-1 font-medium">逾期 {counts.receivables.overdue}</span>
-            <span className="rounded-md workspace-warning px-2 py-1 font-medium">7 日內 {counts.receivables.dueSoon}</span>
-          </div>
-          <div className="mt-2 flex flex-wrap gap-1" role="group" aria-label="款項篩選">
-            {receivableFilters.map(([value, label]) => (
-              <FilterButton key={value} active={receivableFilter === value} onClick={() => setReceivableFilter(value)}>
-                {label}{value !== 'all' && ` ${counts.receivables[value]}`}
-              </FilterButton>
-            ))}
-          </div>
-          {visibleReceivables.length === 0 ? (
-            <p className="py-8 text-center text-xs text-work-muted">這個篩選目前沒有款項。</p>
-          ) : (
-            <div className="workspace-row-list mt-3">
-              {visibleReceivables.map((item) => <ReceivableRow key={`${item.projectId}:${item.id}`} item={item} today={today} showAmounts={showAmounts} onOpenProject={onOpenProject} />)}
+          ) : <>
+            <div className="flex flex-wrap items-start justify-between gap-3" role="region" aria-label="財務隱私控制">
+              <div>
+                {showAmounts ? (
+                  <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-sm">
+                    <span className="workspace-positive font-semibold tabular-nums">待收 {money(totalReceivable)}</span>
+                    <span className="text-work-muted">待付 {money(totalPayable)}</span>
+                  </div>
+                ) : <p className="mt-1 text-xs text-work-muted">財務金額已隱藏</p>}
+              </div>
+              <button type="button" aria-pressed={showAmounts} onClick={onToggleAmounts} className="workspace-button px-3 py-2 text-xs font-semibold">
+                {showAmounts ? '隱藏金額' : '顯示金額'}
+              </button>
             </div>
-          )}
-          {counts.receivables[receivableFilter] > visibleReceivables.length && (
-            <p className="mt-3 text-center text-xs text-work-muted">顯示 {visibleReceivables.length}／{counts.receivables[receivableFilter]} 筆，依期限排序。</p>
-          )}
+            <div className="mt-3 flex flex-wrap gap-2 text-xs">
+              <span className="rounded-md workspace-danger px-2 py-1 font-medium">逾期 {counts.receivables.overdue}</span>
+              <span className="rounded-md workspace-warning px-2 py-1 font-medium">7 日內 {counts.receivables.dueSoon}</span>
+            </div>
+            <div className="mt-2 flex flex-wrap gap-1" role="group" aria-label="款項篩選">
+              {receivableFilters.map(([value, label]) => (
+                <FilterButton key={value} active={receivableFilter === value} onClick={() => setReceivableFilter(value)}>
+                  {label}{value !== 'all' && ` ${counts.receivables[value]}`}
+                </FilterButton>
+              ))}
+            </div>
+            {visibleReceivables.length === 0 ? (
+              <p className="py-8 text-center text-xs text-work-muted">這個篩選目前沒有款項。</p>
+            ) : (
+              <div className="workspace-row-list mt-3">
+                {visibleReceivables.map((item) => <ReceivableRow key={`${item.projectId}:${item.id}`} item={item} today={today} showAmounts={showAmounts} onOpenProject={onOpenProject} />)}
+              </div>
+            )}
+            {counts.receivables[receivableFilter] > visibleReceivables.length && (
+              <p className="mt-3 text-center text-xs text-work-muted">顯示 {visibleReceivables.length}／{counts.receivables[receivableFilter]} 筆，依期限排序。</p>
+            )}
+          </>}
         </section>
       </div>
     </section>

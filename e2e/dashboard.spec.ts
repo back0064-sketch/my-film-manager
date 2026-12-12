@@ -16,11 +16,12 @@ const project = {
   defaultUnitPrice: 1000,
   tasks: [
     { id: 'task-1', moduleId: 'Scripting', title: '第一支影片', status: '待收素材', amount: 0, isPaid: false, updatedAt: now },
-    { id: 'task-2', moduleId: 'Scripting', title: '修改影片', status: '修改中', amount: 0, isPaid: false, updatedAt: now },
+    { id: 'task-2', moduleId: 'Scripting', title: '修改影片', status: '修改中', dueDate: '2026-09-16', amount: 0, isPaid: false, updatedAt: now },
     { id: 'task-3', moduleId: 'Scripting', title: '九月已交付', status: '已交付', amount: 0, unitPrice: 1500, deliveredAt: '2026-09-10T00:00:00.000Z', isPaid: false, updatedAt: now },
     { id: 'income-1', moduleId: 'Finance', title: '七月收入', status: '💰 已入帳', transactionType: 'income', amount: 12000, isPaid: true, paidAt: '2026-07-05T00:00:00.000Z', updatedAt: now },
     { id: 'expense-1', moduleId: 'Finance', title: '七月支出', status: '💰 已入帳', transactionType: 'expense', amount: 3000, isPaid: true, paidAt: '2026-07-08T00:00:00.000Z', updatedAt: now },
-    { id: 'receivable-1', moduleId: 'Finance', title: '六月未收', status: '📝 待請款', transactionType: 'income', transactionDate: '2026-06-20', amount: 5000, isPaid: false, updatedAt: now },
+    { id: 'expense-2', moduleId: 'Finance', title: '尚未支付', status: '待請款', transactionType: 'expense', amount: 7890, isPaid: false, updatedAt: now },
+    { id: 'receivable-1', moduleId: 'Finance', title: '六月未收', status: '已請款', transactionType: 'income', transactionDate: '2026-06-20', dueDate: '2026-09-15', invoiceNumber: 'INV-09', amount: 123456, isPaid: false, updatedAt: now },
   ],
   moduleConfigs: [
     { moduleId: 'Scripting', customStatuses: ['待收素材', '剪輯中', '待確認', '修改中', '已交付'] },
@@ -32,7 +33,7 @@ const project = {
 
 async function mockApi(page: Page) {
   await page.clock.setFixedTime(new Date('2026-11-18T02:00:00Z'));
-  await page.addInitScript(({ projectFixture, projectList, clientList, fixtureProjectId, fixtureClientId, version }) => {
+  await page.addInitScript(({ projectFixture, projectList, clientList, fixtureProjectId, fixtureClientId }) => {
     const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
     const originalFetch = window.fetch.bind(window);
     window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -57,22 +58,22 @@ async function mockApi(page: Page) {
       }
       if (url.pathname === `/api/projects/${fixtureProjectId}` && method === 'PUT') {
         const body = input instanceof Request ? await input.clone().json() : JSON.parse(String(init?.body ?? '{}'));
-        Object.assign(projectFixture, body);
-        Object.assign(projectList[0], { plannedCloseDate: body.plannedCloseDate });
+        const syncVersion = new Date(Date.parse(projectFixture.syncVersion) + 1).toISOString();
+        Object.assign(projectFixture, body, { syncVersion });
+        Object.assign(projectList[0], { plannedCloseDate: body.plannedCloseDate, updated_at: syncVersion });
         for (const task of projectList[0].workCommandItems) {
           Object.assign(task, { waitingForClient: body.waitingForClientTaskIds?.includes(task.taskId) });
         }
-        return json({ ...body, syncVersion: version });
+        return json(projectFixture);
       }
       return originalFetch(input, init);
     }) as typeof window.fetch;
   }, {
     projectFixture: project,
-    projectList: [{ id: projectId, name: project.name, clientId, clientName: '測試客戶', updated_at: now, taskCount: 2, outstandingAmount: 7890, outstandingReceivable: 123456, outstandingPayable: 7890, workCommandItems: [{ taskId: 'task-2', projectId, projectName: project.name, clientName: '測試客戶', title: '修改影片', status: '修改中', moduleId: 'Scripting', dueDate: '2026-09-16', updatedAt: now }], receivableItems: [{ id: 'batch:1', projectId, projectName: project.name, clientName: '測試客戶', title: '2026-09 月結（3 支）', amount: 123456, dueDate: '2026-09-15', invoiceNumber: 'INV-09', source: 'batch', status: 'invoiced', updatedAt: now }] }],
+    projectList: [{ id: projectId, name: project.name, clientId, clientName: '測試客戶', updated_at: now, taskCount: 2, outstandingAmount: 7890, outstandingReceivable: 123456, outstandingPayable: 7890, workCommandItems: [{ taskId: 'task-2', projectId, projectName: project.name, clientName: '測試客戶', title: '修改影片', status: '修改中', moduleId: 'Scripting', dueDate: '2026-09-16', updatedAt: now }], receivableItems: [{ id: 'income:receivable-1', projectId, projectName: project.name, clientName: '測試客戶', title: '六月未收', amount: 123456, dueDate: '2026-09-15', invoiceNumber: 'INV-09', source: 'income', status: 'invoiced', updatedAt: now }] }],
     clientList: [{ id: clientId, name: '測試客戶', created_at: now, updated_at: now }],
     fixtureProjectId: projectId,
     fixtureClientId: clientId,
-    version: now,
   });
 }
 

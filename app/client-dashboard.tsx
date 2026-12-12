@@ -11,7 +11,7 @@ import { useAmountVisibility } from './amount-visibility';
 import { cleanProjectData, createProjectData } from '@/lib/project-data';
 import { projectFinancialSummary } from '@/lib/projects/project-summary';
 import { buildProjectCommandSummary, taipeiToday } from '@/lib/projects/work-command';
-import { Client, OpenProject, ProjectListItem, PROJECT_TYPES, ProjectType } from '@/types/project';
+import { Client, OpenProject, ProjectData, ProjectListItem, PROJECT_TYPES, ProjectType } from '@/types/project';
 
 const dashboardSections = [
   { id: 'work', label: '工作台' },
@@ -35,21 +35,25 @@ const primaryButton = 'workspace-button workspace-button--primary px-3 py-2.5 te
 
 const isProjectId = (value: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 
-function projectListItem(project: ReturnType<typeof createProjectData>, updatedAt = new Date().toISOString()): ProjectListItem {
+function projectListItem(
+  project: ProjectData,
+  updatedAt = new Date().toISOString(),
+  client?: Pick<ProjectListItem, 'clientId' | 'clientName'>,
+): ProjectListItem {
   const { outstandingPayable, outstandingReceivable } = projectFinancialSummary(project);
   return {
     id: project.id,
     name: project.name,
     archivedAt: project.archivedAt,
     plannedCloseDate: project.plannedCloseDate,
-    clientId: null,
-    clientName: null,
+    clientId: client?.clientId ?? null,
+    clientName: client?.clientName ?? null,
     updated_at: updatedAt,
     taskCount: project.tasks.length,
     outstandingAmount: outstandingPayable,
     outstandingReceivable,
     outstandingPayable,
-    ...buildProjectCommandSummary(project),
+    ...buildProjectCommandSummary(project, client?.clientName, taipeiToday()),
   };
 }
 
@@ -62,9 +66,10 @@ function projectUpdateLabel(timestamp: string) {
   return days === 0 ? '今天更新' : days > 0 && days < 31 ? `${days} 天前更新` : updatedAtFormat.format(updated);
 }
 
-export function ClientDashboard({ userId, userEmail, section, onSectionChange, onOpenProject, onSignOut }: {
+export function ClientDashboard({ userId, userEmail, returnedProject, section, onSectionChange, onOpenProject, onSignOut }: {
   userId: string;
   userEmail?: string;
+  returnedProject?: ProjectData;
   section: DashboardSection;
   onSectionChange: (section: DashboardSection) => void;
   onOpenProject: OpenProject;
@@ -74,6 +79,8 @@ export function ClientDashboard({ userId, userEmail, section, onSectionChange, o
   const [clients, setClients] = useState<Client[]>([]);
   const [loading, setLoading] = useState(true);
   const [cloudStatus, setCloudStatus] = useState<'checking' | 'current' | 'unavailable'>('checking');
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [clientsUnavailable, setClientsUnavailable] = useState(false);
   const [newClientName, setNewClientName] = useState('');
   const [newClientContact, setNewClientContact] = useState('');
   const [newProjectName, setNewProjectName] = useState('');
@@ -89,55 +96,86 @@ export function ClientDashboard({ userId, userEmail, section, onSectionChange, o
   const deletionTimer = useRef<number | null>(null);
   const { toast, showToast, dismissToast } = useToast();
 
+  const loadProjects = useCallback(async () => {
+    const cloudProjects = await projectApi.list();
+    const confirmedVersion = Date.parse(returnedProject?.syncVersion ?? '');
+    if (!returnedProject || !Number.isFinite(confirmedVersion)) return cloudProjects;
+
+    // The saved detail and a cloud summary can arrive in a different order.
+    return cloudProjects.map((item) => {
+      if (item.id !== returnedProject.id) return item;
+      const cloudVersion = Date.parse(item.updated_at);
+      if (!Number.isFinite(cloudVersion) || cloudVersion < confirmedVersion) {
+        throw new Error('雲端摘要尚未更新到剛儲存的版本。');
+      }
+      return cloudVersion === confirmedVersion
+        ? projectListItem(returnedProject, item.updated_at, item)
+        : item;
+    });
+  }, [returnedProject]);
+
+  function retryDashboard() {
+    setCloudStatus('checking');
+    setLoadAttempt((attempt) => attempt + 1);
+  }
+
   useEffect(() => {
     let cancelled = false;
     async function loadDashboard() {
       const cacheKey = dashboardCacheKey(userId);
       const cachedProjects = readDashboardCache(localStorage, cacheKey);
-      const projectMap = new Map<string, ProjectListItem>(cachedProjects.map((project) => [project.id, project]));
-      if (!cancelled && cachedProjects.length > 0) {
-        setProjects(cachedProjects);
-        setLoading(false);
-      }
+      const cached = new Map(cachedProjects.map((item) => [item.id, item]));
       for (let index = 0; index < localStorage.length; index += 1) {
         const id = localStorage.key(index);
         if (!id || !id.startsWith(projectCachePrefix(userId))) continue;
         const projectId = id.slice(projectCachePrefix(userId).length);
-        if (!isProjectId(projectId)) continue;
+        if (!isProjectId(projectId) || cached.has(projectId)) continue;
         try {
           const raw = localStorage.getItem(id);
           const project = raw ? cleanProjectData(JSON.parse(raw), projectId) : null;
-          if (project && !projectMap.has(projectId)) projectMap.set(projectId, projectListItem(project));
+          if (project) cached.set(projectId, projectListItem(project, project.syncVersion));
         } catch { localStorage.removeItem(id); }
       }
-      const localProjects = [...projectMap.values()].sort((a, b) => b.updated_at.localeCompare(a.updated_at));
-      if (!cancelled && localProjects.length > 0) {
+
+      if (returnedProject?.syncVersion) {
+        const item = cached.get(returnedProject.id);
+        if (!item || Date.parse(returnedProject.syncVersion) >= Date.parse(item.updated_at)) {
+          cached.set(returnedProject.id, projectListItem(returnedProject, returnedProject.syncVersion, item));
+        }
+      }
+
+      const localProjects = [...cached.values()].sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+      if (localProjects.length) {
         setProjects(localProjects);
         setLoading(false);
       }
+
       try {
-        const [cloudProjects, cloudClients] = await Promise.all([projectApi.list(), projectApi.listClients()]);
-        cloudProjects.forEach((project) => projectMap.set(project.id, project));
-        if (!cancelled) {
-          setClients(cloudClients);
-          const nextProjects = [...projectMap.values()].sort((a, b) => b.updated_at.localeCompare(a.updated_at));
-          setProjects(nextProjects);
-          writeDashboardCache(localStorage, nextProjects, cacheKey);
-          setCloudStatus('current');
-          setLoading(false);
-        }
+        const cloudProjects = await loadProjects();
+        if (cancelled) return;
+        setProjects(cloudProjects);
+        setCloudStatus('current');
       } catch {
-        if (!cancelled) {
-          const nextProjects = [...projectMap.values()].sort((a, b) => b.updated_at.localeCompare(a.updated_at));
-          setProjects(nextProjects);
-          setCloudStatus('unavailable');
-          setLoading(false);
-        }
+        if (cancelled) return;
+        setCloudStatus('unavailable');
       }
+      setLoading(false);
     }
     void loadDashboard();
     return () => { cancelled = true; };
-  }, [userId]);
+  }, [userId, returnedProject, loadProjects, loadAttempt]);
+
+  useEffect(() => {
+    let active = true;
+    void projectApi.listClients().then((cloudClients) => {
+      if (!active) return;
+      setClients(cloudClients);
+      setClientsUnavailable(false);
+    }).catch(() => {
+      if (active) setClientsUnavailable(true);
+    });
+    return () => { active = false; };
+  }, [userId, loadAttempt]);
 
   useEffect(() => {
     if (!loading && cloudStatus === 'current') writeDashboardCache(localStorage, projects, dashboardCacheKey(userId));
@@ -268,7 +306,7 @@ export function ClientDashboard({ userId, userEmail, section, onSectionChange, o
   const clientGroups = useMemo(() => {
     if (section !== 'projects') return [];
     const knownClients = new Map(clients.map((client) => [client.id, { id: client.id, name: client.name, contactName: client.contactName }]));
-    if (cloudStatus !== 'current') for (const project of visibleProjects) {
+    for (const project of visibleProjects) {
       if (project.clientId && !knownClients.has(project.clientId)) knownClients.set(project.clientId, { id: project.clientId, name: project.clientName || '客戶', contactName: undefined });
     }
     const groups = [...knownClients.values()].map((client) => ({
@@ -285,12 +323,10 @@ export function ClientDashboard({ userId, userEmail, section, onSectionChange, o
       contact: undefined,
       projects: visibleProjects.filter((project) => !project.clientId && matches(project.name)),
     }].filter((group) => group.id !== 'unassigned' || group.projects.length);
-  }, [clients, cloudStatus, matches, section, showArchived, visibleProjects]);
+  }, [clients, matches, section, showArchived, visibleProjects]);
   const [showEmptyClients, setShowEmptyClients] = useState(false);
   const emptyClients = clientGroups.filter((group) => !group.projects.length);
   const displayedGroups = showEmptyClients || normalizedQuery ? clientGroups : clientGroups.filter((group) => group.projects.length);
-  const totalReceivable = useMemo(() => projects.reduce((sum, project) => sum + project.outstandingReceivable, 0), [projects]);
-  const totalPayable = useMemo(() => projects.reduce((sum, project) => sum + project.outstandingPayable, 0), [projects]);
 
   const selectSection = (next: DashboardSection) => {
     if (next === 'settings') setSettingsVisited(true);
@@ -334,13 +370,21 @@ export function ClientDashboard({ userId, userEmail, section, onSectionChange, o
             )}
           </header>
 
-          {!loading && cloudStatus !== 'current' && <p role="status" className="workspace-warning mb-4 rounded-lg p-3 text-sm">
-            {cloudStatus === 'checking' ? '正在核對大廳的雲端版本。' : '大廳目前無法取得雲端資料，清單與金額可能未更新。'}
-          </p>}
+          {(section === 'work' || section === 'projects') && !loading && cloudStatus !== 'current' &&
+            <p role="status" className="workspace-warning mb-4 rounded-lg p-3 text-sm">
+              {cloudStatus === 'checking' ? '正在核對工作清單，暫時顯示本機資料。' : '大廳目前無法取得雲端資料，工作清單可能尚未更新。'}
+              {section === 'projects' && cloudStatus === 'unavailable' &&
+                <button type="button" className="workspace-button ml-2 px-2 py-1 text-work-link" onClick={retryDashboard}>重新核對</button>}
+            </p>}
+          {section === 'projects' && clientsUnavailable &&
+            <p role="status" className="workspace-warning mb-4 rounded-lg p-3 text-sm">
+              暫時無法讀取完整客戶清單。
+              <button type="button" className="workspace-button ml-2 px-2 py-1 text-work-link" onClick={retryDashboard}>重新讀取</button>
+            </p>}
 
           {(section === 'work' || section === 'finance') && (
-            loading ? <p role="status" className="py-10 text-center text-work-muted">資料載入中…</p> :
-              <WorkCommandPanel projects={projects} totalReceivable={totalReceivable} totalPayable={totalPayable}
+            loading && section === 'work' ? <p role="status" className="py-10 text-center text-work-muted">資料載入中…</p> :
+              <WorkCommandPanel projects={projects} cloudStatus={cloudStatus} onRetry={retryDashboard}
                 showAmounts={showFinancialAmounts} onToggleAmounts={toggleAmounts}
                 onOpenProject={onOpenProject} financeOnly={section === 'finance'} />
           )}
@@ -447,7 +491,7 @@ export function ClientDashboard({ userId, userEmail, section, onSectionChange, o
                               </p>
                               <p className="project-card-meta">{project.commandCounts ? `進行中 ${project.commandCounts.tasks.all} 項` : `共 ${project.taskCount} 項任務`}{Boolean(project.commandCounts?.tasks.waiting) && ` · 等回覆 ${project.commandCounts?.tasks.waiting} 項`}</p>
                               {next && <p className="project-card-next">{next.dueDate} · {next.title}</p>}
-                              {showFinancialAmounts && <p className="mt-2 text-xs text-work-muted tabular-nums">
+                              {showFinancialAmounts && cloudStatus === 'current' && <p className="mt-2 text-xs text-work-muted tabular-nums">
                                 待收 NT$ {project.outstandingReceivable.toLocaleString()} · 待付 NT$ {project.outstandingPayable.toLocaleString()}
                               </p>}
                             </div>

@@ -48,5 +48,34 @@ function ReportValue({ label, amount, color, signed = false }: { label: string; 
 }
 
 function ReportList({ title, empty, tasks, dateField }: { title: string; empty: string; tasks: Task[]; dateField: 'paidAt' | 'dueDate' }) {
-  return <section className="rounded-xl border border-work-line bg-work-surface p-4"><h3 className="text-sm font-bold">{title}</h3>{tasks.length === 0 ? <p className="py-6 text-center text-xs text-work-muted">{empty}</p> : <div className="mt-3 divide-y divide-work-line">{tasks.map((task) => <div key={task.id} className="flex items-start justify-between gap-3 py-3 text-sm"><div className="min-w-0"><p className="truncate font-semibold">{task.title}</p><p className="mt-1 text-xs text-work-muted">{dateField === 'paidAt' ? '完成日' : '到期日'}：{date(task[dateField] ?? task.transactionDate)}</p></div><div className="shrink-0 text-right"><p className={task.transactionType === 'income' ? 'font-bold text-work-positive' : 'font-bold text-work-danger'}><Amount value={task.amount} prefix={task.transactionType === 'income' ? '+' : '−'} /></p><p className="mt-1 text-xs text-work-muted">{task.transactionType === 'income' ? '收入' : '支出'}</p></div></div>)}</div>}</section>;
+  return (
+    <section className="rounded-xl border border-work-line bg-work-surface p-4">
+      <h3 className="text-sm font-bold">{title}</h3>
+      {tasks.length === 0 ? <p className="py-6 text-center text-xs text-work-muted">{empty}</p> : (
+        <div className="mt-3 divide-y divide-work-line">
+          {tasks.map((task) => {
+            const dueDate = task.dueDate ? date(task.dueDate) : undefined;
+            const dateLabel = dateField === 'paidAt'
+              ? `完成日：${date(task.paidAt ?? task.transactionDate)}`
+              : dueDate ? `到期日：${dueDate}` : '未設定期限';
+            const income = task.transactionType === 'income';
+            return (
+              <div key={task.id} className="flex items-start justify-between gap-3 py-3 text-sm">
+                <div className="min-w-0">
+                  <p className="truncate font-semibold">{task.title}</p>
+                  <p className="mt-1 text-xs text-work-muted">{dateLabel}</p>
+                </div>
+                <div className="shrink-0 text-right">
+                  <p className={income ? 'font-bold text-work-positive' : 'font-bold text-work-danger'}>
+                    <Amount value={task.amount} prefix={income ? '+' : '−'} />
+                  </p>
+                  <p className="text-xs text-work-muted">{income ? '收入' : '支出'}</p>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
 }

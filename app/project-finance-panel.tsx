@@ -93,7 +93,7 @@ export function ProjectFinancePanel({ project, settlementPanel, updateBudget, up
     </div>{pendingBatches.length > 0 && <ul className="mt-4 divide-y divide-work-line border-t border-work-line">{pendingBatches.map((batch) => (
       <li key={batch.id}><a href={`#batch-${batch.id}`} className="followup-row">
         <span><strong>{batch.month} 月結</strong><small>{batch.invoiceNumber || (batch.status === 'draft' ? '待請款' : '已請款')}</small></span>
-        <span>{batch.dueDate || '未設期限'}</span><strong><Amount value={batch.total} /></strong>
+        <span>{batch.dueDate || '未設定期限'}</span><strong><Amount value={batch.total} /></strong>
       </a></li>
     ))}</ul>}</section>}
     <MonthlyFinanceReport tasks={transactions} />

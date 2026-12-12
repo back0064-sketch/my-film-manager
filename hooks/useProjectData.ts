@@ -14,6 +14,7 @@ export function useProjectData(projectId: string, userId: string) {
   const [project, setProject] = useState<ProjectData | null>(null);
   const [loading, setLoading] = useState(true);
   const [syncStatus, setSyncStatus] = useState<SyncStatus>('syncing');
+  const [lastSavedProject, setLastSavedProject] = useState<ProjectData>();
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [syncConflict, setSyncConflict] = useState<SyncConflict | null>(null);
@@ -37,6 +38,7 @@ export function useProjectData(projectId: string, userId: string) {
         persistedChangeVersion.current = changeVersion;
         if (projectRef.current === projectToSync) {
           localStorage.setItem(projectCacheKey(userId, projectToSync.id), JSON.stringify(saved));
+          setLastSavedProject(saved);
           setLastSyncedAt(new Date().toISOString());
           setSyncStatus('synced');
           setSyncConflict(null);
@@ -65,6 +67,7 @@ export function useProjectData(projectId: string, userId: string) {
     let cancelled = false;
 
     async function loadProject() {
+      setLastSavedProject(undefined);
       localChangeVersion.current = 0;
       persistedChangeVersion.current = 0;
       projectRef.current = null;
@@ -155,6 +158,7 @@ export function useProjectData(projectId: string, userId: string) {
       }
       syncVersion.current = cloud.syncVersion ?? null;
       if (choice === 'cloud') {
+        setLastSavedProject(undefined);
         projectRef.current = cloud;
         setProject(cloud);
         localStorage.setItem(projectCacheKey(userId, projectId), JSON.stringify(cloud));
@@ -262,5 +266,5 @@ export function useProjectData(projectId: string, userId: string) {
     });
   };
 
-  return { project, loading, syncStatus, syncError, syncConflict, lastSyncedAt, retrySync, resolveConflict, renameProject, updateBudget, updateDefaultUnitPrice, closeMonth, setDeliveryDate, recordCoveredDelivery, updateSettlementBatch, reopenSettlementBatch, withdrawInvoice, addMonthlySettlement, updateMonthlySettlement, deleteMonthlySettlement, updateProjectTemplate, addTask, deleteTask, updateTask, updatePlannedCloseDate, setTaskWaiting };
+  return { project, loading, syncStatus, syncError, syncConflict, lastSyncedAt, lastSavedProject, retrySync, resolveConflict, renameProject, updateBudget, updateDefaultUnitPrice, closeMonth, setDeliveryDate, recordCoveredDelivery, updateSettlementBatch, reopenSettlementBatch, withdrawInvoice, addMonthlySettlement, updateMonthlySettlement, deleteMonthlySettlement, updateProjectTemplate, addTask, deleteTask, updateTask, updatePlannedCloseDate, setTaskWaiting };
 }

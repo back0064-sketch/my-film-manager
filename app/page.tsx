@@ -10,7 +10,7 @@ import { ProjectSummary, ProjectWorkspaceNavigation } from '@/app/project-overvi
 import { useProjectData } from '@/hooks/useProjectData';
 import { projectApi } from '@/lib/client/project-api';
 import { clearLocalProjectCache } from '@/lib/client/project-cache';
-import { ModuleId, PROJECT_TYPES, ProjectDestination, ProjectType } from '@/types/project';
+import { ModuleId, PROJECT_TYPES, ProjectData, ProjectDestination, ProjectType } from '@/types/project';
 
 type SessionUser = { id: string; email?: string };
 
@@ -27,6 +27,7 @@ const ProjectSettlementPanel = dynamic(
 export default function Home() {
   const [dashboardSection, setDashboardSection] = useState<DashboardSection>('work');
   const [activeProject, setActiveProject] = useState<{ id: string; destination?: ProjectDestination } | null>(null);
+  const [returnedProject, setReturnedProject] = useState<{ userId: string; project: ProjectData } | null>(null);
   const [user, setUser] = useState<SessionUser | null>(null);
   const [sessionLoading, setSessionLoading] = useState(true);
   const [mfaCheckedUserId, setMfaCheckedUserId] = useState<string | null>(null);
@@ -55,14 +56,19 @@ export default function Home() {
   if (mfaCheckedUserId !== user.id) return <main className="min-h-screen bg-work-canvas p-12 text-center text-work-muted">確認帳號安全狀態…</main>;
   if (mfaCheckError) return <SecurityCheckError onSignOut={() => void projectApi.signOut().finally(() => { clearLocalProjectCache(localStorage, user.id); setMfaCheckedUserId(null); setMfaRequired(null); setMfaCheckError(null); setUser(null); })} />;
   if (mfaRequired?.userId === user.id) return <MfaChallenge factorId={mfaRequired.factorId} onVerified={() => setMfaRequired(null)} onSignOut={() => void projectApi.signOut().finally(() => { clearLocalProjectCache(localStorage, user.id); setMfaCheckedUserId(null); setMfaRequired(null); setUser(null); })} />;
-  if (activeProject) return <AmountVisibility key={user.id}><ProjectBoard projectId={activeProject.id} destination={activeProject.destination} userId={user.id} onBack={() => { setActiveProject(null); window.scrollTo(0, 0); }} /></AmountVisibility>;
+  if (activeProject) return <AmountVisibility key={user.id}><ProjectBoard projectId={activeProject.id} destination={activeProject.destination} userId={user.id} onBack={(confirmedProject) => {
+    setReturnedProject(confirmedProject ? { userId: user.id, project: confirmedProject } : null);
+    setActiveProject(null);
+    window.scrollTo(0, 0);
+  }} /></AmountVisibility>;
   return <AmountVisibility key={user.id}><ClientDashboard userId={user.id} userEmail={user.email}
+    returnedProject={returnedProject?.userId === user.id ? returnedProject.project : undefined}
     section={dashboardSection} onSectionChange={setDashboardSection}
     onOpenProject={(id, destination) => { setActiveProject({ id, destination }); window.scrollTo(0, 0); }}
     onSignOut={() => void projectApi.signOut().finally(() => {
       clearLocalProjectCache(localStorage, user.id);
       setMfaCheckedUserId(null); setMfaRequired(null); setMfaCheckError(null);
-      setDashboardSection('work'); setUser(null);
+      setReturnedProject(null); setDashboardSection('work'); setUser(null);
     })} /></AmountVisibility>;
 }
 
@@ -112,8 +118,8 @@ function MfaChallenge({ factorId, onVerified, onSignOut }: { factorId: string; o
   return <main className="flex min-h-screen items-center justify-center bg-work-canvas p-6 text-work-ink"><section className="auth-card w-full max-w-md p-6 sm:p-8"><h1 className="workspace-heading text-2xl font-semibold text-work-link">需要第二層驗證</h1><p className="mt-3 text-sm text-work-muted">{message}</p><form onSubmit={(event) => { event.preventDefault(); void verify(); }} className="mt-6 space-y-4"><input inputMode="numeric" autoFocus required value={code} onChange={(event) => setCode(event.target.value.replace(/\D/g, '').slice(0, 6))} placeholder="6 位數代碼" className="w-full rounded-xl border border-work-control bg-work-paper px-4 py-3 text-center text-xl tracking-[0.4em]" /><button disabled={pending || code.length !== 6} className="workspace-button workspace-button--primary w-full px-4 py-3 text-sm font-bold disabled:opacity-60">{pending ? '驗證中…' : '驗證並進入工作台'}</button></form><button type="button" onClick={onSignOut} className="workspace-button workspace-button--danger mt-6 text-sm px-2 py-1">登出並改用其他帳號</button></section></main>;
 }
 
-function ProjectBoard({ projectId, userId, onBack, destination }: { projectId: string; userId: string; onBack: () => void; destination?: ProjectDestination }) {
-  const { project, loading, syncStatus, syncError, syncConflict, lastSyncedAt, retrySync, resolveConflict, renameProject, updateBudget, updateDefaultUnitPrice, closeMonth, setDeliveryDate, recordCoveredDelivery, updateSettlementBatch, reopenSettlementBatch, withdrawInvoice, updateProjectTemplate, addTask, deleteTask, updateTask, updatePlannedCloseDate, setTaskWaiting } = useProjectData(projectId, userId);
+function ProjectBoard({ projectId, userId, onBack, destination }: { projectId: string; userId: string; onBack: (confirmedProject?: ProjectData) => void; destination?: ProjectDestination }) {
+  const { project, loading, syncStatus, syncError, syncConflict, lastSyncedAt, lastSavedProject, retrySync, resolveConflict, renameProject, updateBudget, updateDefaultUnitPrice, closeMonth, setDeliveryDate, recordCoveredDelivery, updateSettlementBatch, reopenSettlementBatch, withdrawInvoice, updateProjectTemplate, addTask, deleteTask, updateTask, updatePlannedCloseDate, setTaskWaiting } = useProjectData(projectId, userId);
   const [activeModule, setActiveModule] = useState<ModuleId>(destination?.moduleId ?? 'Scripting');
   const { visible: amountsVisible } = useAmountVisibility();
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(destination?.taskId ?? null);
@@ -126,8 +132,9 @@ function ProjectBoard({ projectId, userId, onBack, destination }: { projectId: s
     window.addEventListener('keydown', closeOnEscape);
     return () => window.removeEventListener('keydown', closeOnEscape);
   }, [selectedTaskId]);
-  if (loading || !project) return <main className="project-board min-h-screen p-4 md:p-8"><header className="workspace-header"><button onClick={onBack} className="workspace-button px-3 py-2">← 返回大廳</button><h1 className="workspace-heading">專案工作區</h1></header><section className="loading-paper" role="status">專案載入中…</section></main>;
+  if (loading || !project) return <main className="project-board min-h-screen p-4 md:p-8"><header className="workspace-header"><button onClick={() => onBack()} className="workspace-button px-3 py-2">← 返回大廳</button><h1 className="workspace-heading">專案工作區</h1></header><section className="loading-paper" role="status">專案載入中…</section></main>;
 
+  const leaveProject = () => onBack(syncStatus === 'synced' ? lastSavedProject : undefined);
   const syncLabel = syncStatus === 'synced' ? '已同步至雲端' : syncStatus === 'syncing' ? '同步中…' : syncStatus === 'conflict' ? '偵測到同步衝突' : '同步失敗';
   const syncColor = syncStatus === 'synced' ? 'text-work-positive' : syncStatus === 'syncing' ? 'text-work-warning' : 'text-work-danger';
   const lastSyncedLabel = lastSyncedAt ? new Intl.DateTimeFormat('zh-TW', { hour: '2-digit', minute: '2-digit' }).format(new Date(lastSyncedAt)) : null;
@@ -135,7 +142,7 @@ function ProjectBoard({ projectId, userId, onBack, destination }: { projectId: s
   const conflictFeedback = syncStatus === 'conflict' && syncConflict && <SyncConflictPanel conflict={syncConflict} message={syncError} onResolve={(choice) => void resolveConflict(choice)} />;
   if (activeModule === 'Finance') return <ProjectFinancePanel
     project={project} updateBudget={updateBudget} deleteTask={deleteTask} updateTask={updateTask} addTask={addTask}
-    onBackToTasks={() => setActiveModule('Scripting')} onBack={onBack}
+    onBackToTasks={() => setActiveModule('Scripting')} onBack={leaveProject}
     syncFeedback={syncFeedback} conflictFeedback={conflictFeedback} saving={syncStatus === 'syncing'}
     settlementPanel={<ProjectSettlementPanel project={project} updateDefaultUnitPrice={updateDefaultUnitPrice} closeMonth={closeMonth}
       updateSettlementBatch={updateSettlementBatch} reopenSettlementBatch={reopenSettlementBatch} withdrawInvoice={withdrawInvoice}
@@ -179,7 +186,7 @@ function ProjectBoard({ projectId, userId, onBack, destination }: { projectId: s
 
   return <main className="project-board min-h-screen bg-work-canvas p-4 text-work-ink md:p-8"><div className="mx-auto max-w-[100rem]">
     <header className="workspace-header project-head">
-      <div><button onClick={onBack} disabled={syncStatus === 'syncing'} className="workspace-button back-link">← 返回大廳</button><h1 className="workspace-heading font-semibold">{project.name}</h1></div>
+      <div><button onClick={leaveProject} disabled={syncStatus === 'syncing'} className="workspace-button back-link">← 返回大廳</button><h1 className="workspace-heading font-semibold">{project.name}</h1></div>
       <div>{syncFeedback}<details className="project-options"><summary>專案設定</summary><div>
         <button onClick={rename} className="workspace-button px-2 py-1">重新命名</button>
         <label>工作模板<select value={project.projectType} onChange={(event) => changeTemplate(event.target.value as ProjectType)}>{PROJECT_TYPES.map((type) => <option key={type.id} value={type.id}>{type.name}</option>)}</select></label>
